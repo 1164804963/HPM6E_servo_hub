@@ -1,6 +1,6 @@
 ﻿# 编译 HPM6E80 固件：先 configure 再 build。默认 EtherCAT。
 # CAN 协议与 Y01 次版本号对应，各自使用独立目录。
-# 普通CAN默认独立请求/应答ID；需要旧同ID时加 -LegacySameId。
+# 普通CAN默认同ID应答以兼容原工程 Y01；需要分离请求/应答ID时加 -SplitReply。
 #
 # 参数与 .vscode/settings.json 里的 cmake.* 保持一致；改了那边的配置要同步改这里。
 
@@ -11,7 +11,7 @@ param(
     [switch]$CanPassthrough,
     [ValidateSet(0, 1000000, 2000000)]
     [uint32]$CanFdDataBitrate = 0,
-    [switch]$LegacySameId
+    [switch]$SplitReply
 )
 
 $Root = (Resolve-Path $Root).Path
@@ -27,7 +27,7 @@ $buildDir = switch ($Bus) {
     default { "build-hpm6e80" }
 }
 $passthrough = if ($CanPassthrough) { "ON" } else { "OFF" }
-$legacy = if ($LegacySameId) { "ON" } else { "OFF" }
+$legacy = if ($SplitReply) { "OFF" } else { "ON" }
 Push-Location $Root
 try {
     Write-Host "== configure ($Bus) ==" -ForegroundColor Cyan

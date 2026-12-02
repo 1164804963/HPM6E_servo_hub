@@ -13,6 +13,8 @@
 #include "hpm_pwmv2_drv.h"
 #include "hpm_interrupt.h"
 #include "hpm_ppor_drv.h"
+#include "hpm_adc16_drv.h"
+#include "hpm_tsns_drv.h"
 
 
 /* ---------------------------------------------------------------------------
@@ -283,15 +285,18 @@ void bsp_set_pwm_state(bool state)
 
 bool bsp_get_pwm_state(void)
 {
-    return board_get_pwm_state();
+    return kBspData.pwm_ready_state;
 }
 
 void bsp_pwm_ready_state_updata(void)
 {
     if (kBspData.pwm_en_state)
     {
-        kBspData.pwm_state_cnt++;
-        kBspData.pwm_ready_state = (kBspData.pwm_state_cnt > DRIVER_PWM_READY_TIME);
+        if (kBspData.pwm_state_cnt < DRIVER_PWM_READY_TIME)
+        {
+            kBspData.pwm_state_cnt++;
+        }
+        kBspData.pwm_ready_state = (kBspData.pwm_state_cnt >= DRIVER_PWM_READY_TIME);
     }
     else
     {
@@ -398,14 +403,36 @@ float bsp_get_motor_temp(void)
 
 float bsp_get_mos_temperature(void)
 {
-    /* 本板只有 NTC1 一个温度节点（MCP9700），MOS/MCU 无独立传感器。
-     * 返回 0℃ 落在保护区间内，不会误触发。 */
-    return 0.0f;
+    uint16_t raw = 0U;
+
+    if (adc16_get_prd_result(BOARD_BLDC_ADC_TEMP_BASE, BOARD_BLDC_ADC_TEMP_CH, &raw) == status_success)
+    {
+        kBspData.adc_temp_raw = raw;
+    }
+    else
+    {
+        raw = kBspData.adc_temp_raw;
+    }
+
+    /* MCP9700: 100mV (-40C) ~ 2000mV (+150C), 16bit @ 3.3V -> ~2000..40000 counts.
+     * 未焊接传感器时保持默认常温，避免低温保护误触发。 */
+    if ((raw >= 2000U) && (raw <= 40000U))
+    {
+        float temp_mv = (float)raw * MOS_TEMP_VOLTAGE_K;
+        return (temp_mv - MOS_TEMP_SENSOR_BIAS) * MOS_TEMP_SENSOR_K;
+    }
+    return 25.0f;
 }
 
 float bsp_get_mcu_temperature(void)
 {
-    return 0.0f;
+    static float s_mcu_temp_c = 25.0f;
+
+    if (tsns_temperature_is_valid(HPM_TSNS))
+    {
+        s_mcu_temp_c = (float)tsns_get_current_temp_in_raw(HPM_TSNS) / (float)TSNS_TEMP_SCALE;
+    }
+    return s_mcu_temp_c;
 }
 
 uint16_t bsp_get_user_adc1_val(void)
@@ -437,16 +464,11 @@ void bsp_set_encoder_config(ENCODER_ID const enc_id, uint16_t const type, uint8_
                             uint32_t const a_single_res, uint32_t const a_single_res_real, uint32_t const a_multi_res,
                             uint32_t const b_single_res, uint32_t const b_single_res_real, uint32_t const b_multi_res)
 {
-    (void)enc_id;
     (void)type;
-    (void)options;
-    (void)a_single_res;
-    (void)a_single_res_real;
-    (void)a_multi_res;
     (void)b_single_res;
     (void)b_single_res_real;
     (void)b_multi_res;
-    /* MT6816 是固定 14bit，不需要运行期配置；接口保留以匹配 bsp_api.h。 */
+    drv_encoder_set_config(enc_id, options, a_single_res, a_single_res_real, a_multi_res);
 }
 
 bool bsp_get_encoder_state(ENCODER_ID const enc_id)
@@ -471,8 +493,7 @@ uint8_t bsp_get_encoder_type(ENCODER_ID enc_id)
 
 bool bsp_get_encoder_zero_crossing_state(ENCODER_ID const enc_id)
 {
-    (void)enc_id;
-    return false;
+    return drv_encoder_get_zero_crossing_state(enc_id);
 }
 
 /* ---------------------------------------------------------------------------

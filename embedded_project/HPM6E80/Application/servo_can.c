@@ -255,6 +255,7 @@ static void canopen_consumer_fault_poll_locked(void);
 
 void servo_can_poll(void)
 {
+    bsp_can_poll_recovery();
 #if IS_USE_CAN_PASSTHROUGH
     /* 透传: 先完成 MAV 重装, 再走各总线原有的前台发送, 避免普通应答饿死 MAV。 */
     servo_can_mav_poll();
@@ -315,9 +316,13 @@ void servo_can_poll(void)
 }
 
 #if defined(USE_CANOPEN)
-/* CANopen 协议栈不可重入:RX 中断的 canDispatch() 与 GPTMR2 的 TimeDispatch()
- * 共用 OD 和定时器链表。这里只屏蔽可能进入协议栈的两个源,20kHz ADC 中断保持使能;
- * GPTMR2 与 1ms 节拍共用,只会延迟一次有界调用。 */
+/* CANopen 协议栈不可重入:RX 中断的 canDispatch() 与独立 GPTMR5 的 TimeDispatch()
+ * 共用 OD 和定时器链表。这里只屏蔽这两个源, 20kHz/10kHz 控制环与 1ms 慢任务保持运行。 */
+#define CANOPEN_TMR_BASE HPM_GPTMR5
+#define CANOPEN_TMR_CH   (0U)
+#define CANOPEN_TMR_CLK  clock_gptmr5
+#define CANOPEN_TMR_IRQ  IRQn_GPTMR5
+
 #define CANOPEN_LOCK_MCAN (1U << 1U)
 #define CANOPEN_LOCK_TMR  (1U << 0U)
 
@@ -331,9 +336,9 @@ static uint32_t canopen_stack_lock(void)
     /* PLIC 没有读使能位的接口,按使能寄存器布局直接取位。 */
     irq_state = bsp_irq_save();
     enabled = ((enable[(uint32_t)BOARD_APP_CAN_IRQn >> 5U] >> ((uint32_t)BOARD_APP_CAN_IRQn & 31U)) & 1U) << 1U;
-    enabled |= (enable[(uint32_t)BOARD_BLDC_TMR_IRQ >> 5U] >> ((uint32_t)BOARD_BLDC_TMR_IRQ & 31U)) & 1U;
+    enabled |= (enable[(uint32_t)CANOPEN_TMR_IRQ >> 5U] >> ((uint32_t)CANOPEN_TMR_IRQ & 31U)) & 1U;
     intc_m_disable_irq(BOARD_APP_CAN_IRQn);
-    intc_m_disable_irq(BOARD_BLDC_TMR_IRQ);
+    intc_m_disable_irq(CANOPEN_TMR_IRQ);
     bsp_irq_restore(irq_state);
     return enabled;
 }
@@ -353,11 +358,11 @@ static void canopen_stack_unlock(uint32_t enabled)
     }
     if ((enabled & CANOPEN_LOCK_TMR) != 0U)
     {
-        intc_m_enable_irq(BOARD_BLDC_TMR_IRQ);
+        intc_m_enable_irq(CANOPEN_TMR_IRQ);
     }
     else
     {
-        intc_m_disable_irq(BOARD_BLDC_TMR_IRQ);
+        intc_m_disable_irq(CANOPEN_TMR_IRQ);
     }
     bsp_irq_restore(irq_state);
 }
@@ -940,11 +945,10 @@ static void handle_canopen(const bsp_can_frame_t *rx)
  *                     SetAlarm 会连续调用它比较多个闹钟，推进会把同一段时间重复计入。
  *   截止中断里先把 epoch 设成“计划截止时刻”再 TimeDispatch，使 overrun 只包含中断延迟。
  *
- * 硬件：GPTMR2 通道 1 自由计数（100 MHz → 100 tick/µs），32 位计数器 42.9 s 回绕。
+ * 硬件：GPTMR5 通道 0 自由计数（100 MHz → 100 tick/µs），32 位计数器 42.9 s 回绕，与 1ms 慢任务解耦。
  * 软件维护一个 32 位 µs 时钟（71 min 回绕，差值按无符号取模），tick→µs 的余数
  * 累积在 s_tmr_us_rem 里，避免每次采样截断导致时钟偏慢。
  */
-#define CANOPEN_TMR_CH (1U)
 
 static uint32_t s_tmr_ticks_per_us;   /* 0 = 定时器未启动 */
 static uint32_t s_tmr_tick_last;      /* 上次推进 µs 时钟时的硬件计数 */
@@ -956,7 +960,7 @@ static uint32_t s_tmr_deadline_us;    /* 已装载的唤醒时刻 */
 /* 持锁调用：采样硬件计数并推进 µs 时钟。采样与状态更新必须在同一临界区。 */
 static uint32_t canopen_timer_sample_locked(uint32_t *raw_out)
 {
-    uint32_t raw = gptmr_channel_get_counter(BOARD_BLDC_TMR_1MS, CANOPEN_TMR_CH,
+    uint32_t raw = gptmr_channel_get_counter(CANOPEN_TMR_BASE, CANOPEN_TMR_CH,
                                              gptmr_counter_type_normal);
     uint32_t ticks = (uint32_t)(raw - s_tmr_tick_last) + s_tmr_us_rem;
 
@@ -1005,8 +1009,8 @@ static void canopen_timer_arm_locked(uint32_t now_us, uint32_t raw_now)
         uint32_t raw_after;
 
         /* 驱动通常写 cmp-1；0/UINT32_MAX 特殊值最多使事件晚一个 tick。 */
-        gptmr_update_cmp(BOARD_BLDC_TMR_1MS, CANOPEN_TMR_CH, 0, target + 1U);
-        raw_after = gptmr_channel_get_counter(BOARD_BLDC_TMR_1MS, CANOPEN_TMR_CH,
+        gptmr_update_cmp(CANOPEN_TMR_BASE, CANOPEN_TMR_CH, 0, target + 1U);
+        raw_after = gptmr_channel_get_counter(CANOPEN_TMR_BASE, CANOPEN_TMR_CH,
                                              gptmr_counter_type_normal);
         if ((int32_t)(raw_after - target) < 0)
         {
@@ -1020,27 +1024,29 @@ static void canopen_timer_arm_locked(uint32_t now_us, uint32_t raw_now)
 void servo_canopen_timer_start(void)
 {
     gptmr_channel_config_t config;
-    uint32_t hz = clock_get_frequency(BOARD_BLDC_TMR_CLOCK);
+    uint32_t hz;
     uint32_t irq_state;
 
+    clock_add_to_group(CANOPEN_TMR_CLK, 0);
+    hz = clock_get_frequency(CANOPEN_TMR_CLK);
     s_tmr_ticks_per_us = hz / 1000000U;
     if (s_tmr_ticks_per_us == 0U)
     {
         return;
     }
 
-    gptmr_channel_get_default_config(BOARD_BLDC_TMR_1MS, &config);
+    gptmr_channel_get_default_config(CANOPEN_TMR_BASE, &config);
     /* 自由计数：32 位计数器回绕由 µs 时钟吸收；cmp 先给满量程表示"不比较"。 */
     config.cmp[0] = 0xFFFFFFFFU;
     config.cmp[1] = 0U;
     config.reload = 0xFFFFFFFFU;
     config.debug_mode = 0;
-    gptmr_enable_irq(BOARD_BLDC_TMR_1MS, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0));
-    gptmr_channel_config(BOARD_BLDC_TMR_1MS, CANOPEN_TMR_CH, &config, true);
-    gptmr_clear_status(BOARD_BLDC_TMR_1MS, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0));
+    gptmr_enable_irq(CANOPEN_TMR_BASE, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0));
+    gptmr_channel_config(CANOPEN_TMR_BASE, CANOPEN_TMR_CH, &config, true);
+    gptmr_clear_status(CANOPEN_TMR_BASE, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0));
 
     irq_state = bsp_irq_save();
-    s_tmr_tick_last = gptmr_channel_get_counter(BOARD_BLDC_TMR_1MS, CANOPEN_TMR_CH,
+    s_tmr_tick_last = gptmr_channel_get_counter(CANOPEN_TMR_BASE, CANOPEN_TMR_CH,
                                                 gptmr_counter_type_normal);
     s_tmr_us_now = 0U;
     s_tmr_us_rem = 0U;
@@ -1050,6 +1056,14 @@ void servo_canopen_timer_start(void)
     s_tmr_deadline_us = (uint32_t)TIMEVAL_MAX;
     canopen_timer_arm_locked(s_tmr_us_now, s_tmr_tick_last);
     bsp_irq_restore(irq_state);
+
+    intc_m_enable_irq_with_priority(CANOPEN_TMR_IRQ, 5);
+}
+
+SDK_DECLARE_EXT_ISR_M(CANOPEN_TMR_IRQ, isr_canopen_tmr)
+void isr_canopen_tmr(void)
+{
+    servo_canopen_timer_isr();
 }
 
 void servo_canopen_timer_isr(void)
@@ -1059,11 +1073,11 @@ void servo_canopen_timer_isr(void)
     uint32_t raw_now;
     uint32_t now;
 
-    if (!gptmr_check_status(BOARD_BLDC_TMR_1MS, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0)))
+    if (!gptmr_check_status(CANOPEN_TMR_BASE, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0)))
     {
         return;
     }
-    gptmr_clear_status(BOARD_BLDC_TMR_1MS, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0));
+    gptmr_clear_status(CANOPEN_TMR_BASE, GPTMR_CH_CMP_IRQ_MASK(CANOPEN_TMR_CH, 0));
 
     irq_state = bsp_irq_save();
     now = canopen_timer_sample_locked(&raw_now);
@@ -1324,6 +1338,30 @@ bool bsp_can_port_is_ready(bool debug_port)
 
 void bsp_set_can_id(uint32_t can_id)
 {
+#if defined(USE_CANOPEN)
+    if (can_id > 0x7FU)
+    {
+        return;
+    }
+#elif !defined(USE_ENCOS) && !defined(USE_CUSTOM)
+#if defined(SERVO_CAN_SPLIT_REPLY) && (SERVO_CAN_SPLIT_REPLY == 1)
+    if (can_id > 0x3FFU)
+    {
+        return;
+    }
+#else
+    if (can_id > 0x7FFU)
+    {
+        return;
+    }
+#endif
+#endif
+#if defined(BOARD_SERVO_HPM6E80) && IS_USE_CAN_PASSTHROUGH
+    if ((can_id == 0U) || (can_id > 255U))
+    {
+        return;
+    }
+#endif
     s_node_id = can_id;
 #if !defined(USE_CANOPEN)
     /* CAN_CIA402: node ID is compared on every frame, so the next frame uses the new ID.
@@ -1339,6 +1377,10 @@ uint32_t bsp_get_can_id(void)
 
 void bsp_set_can_baudrate(uint32_t baudrate)
 {
+    if ((baudrate != 500000U) && (baudrate != 1000000U))
+    {
+        return;
+    }
     s_bitrate_hz = baudrate;
 }
 

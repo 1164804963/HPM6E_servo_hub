@@ -23,6 +23,10 @@ if(NOT HPM_BUILD_TYPE STREQUAL "flash_xip")
 endif()
 file(READ "$ENV{HPM_SDK_BASE}/soc/HPM6E00/HPM6E80/toolchains/gcc/flash_xip.ld" SERVO_LD)
 string(REPLACE "LENGTH = _flash_size" "LENGTH = 0x200000" SERVO_LD "${SERVO_LD}")
+# Place hot 20kHz/10kHz control, encoder, and app state-machine code in zero-wait ILM (.fast)
+set(SERVO_ILM_OBJS "nx*.o* *motor_ctl_*.obj *pos_speed_ctl_pip*.obj *speed_obs_pll*.obj *current_ctl_loop_task*.obj *motor_pos_sensor*.obj *encoder_mt6816*.obj *drv_encoder*.obj *app_status_check*.obj *app_scheduler*.obj *cia402_*.obj *bsp_api*.obj *board.c.obj")
+string(REPLACE "*(EXCLUDE_FILE (nx*.o*) .text*)" "*(EXCLUDE_FILE (${SERVO_ILM_OBJS}) .text*)" SERVO_LD "${SERVO_LD}")
+string(REPLACE "nx*.o*(.text)" "        *(.text.isr_*) *motor_ctl_*.obj(.text .text*) *pos_speed_ctl_pip*.obj(.text .text*) *speed_obs_pll*.obj(.text .text*) *current_ctl_loop_task*.obj(.text .text*) *motor_pos_sensor*.obj(.text .text*) *encoder_mt6816*.obj(.text .text*) *drv_encoder*.obj(.text .text*) *app_status_check*.obj(.text .text*) *app_scheduler*.obj(.text .text*) *cia402_*.obj(.text .text*) *bsp_api*.obj(.text .text*) *board.c.obj(.text .text*)\n        nx*.o*(.text)" SERVO_LD "${SERVO_LD}")
 set(CUSTOM_GCC_LINKER_FILE "${CMAKE_CURRENT_BINARY_DIR}/servo_flash_xip.ld")
 file(WRITE "${CUSTOM_GCC_LINKER_FILE}" "${SERVO_LD}")
 find_package(hpm-sdk REQUIRED HINTS $ENV{HPM_SDK_BASE})
@@ -48,8 +52,8 @@ option(SERVO_CAN_PASSTHROUGH "Send MAVLink on J8 CAN FD. Same switch as Y01 IS_U
 if(SERVO_CAN_PASSTHROUGH AND SERVO_BUS STREQUAL "ETHERCAT")
     message(FATAL_ERROR "SERVO_CAN_PASSTHROUGH applies to a CAN bus")
 endif()
-# 仅普通 CAN_CIA402 生效：ON 时退回应答与请求同 ID，并允许节点 0..0x7FF。
-option(SERVO_CAN_LEGACY_SAME_ID "CAN_CIA402 compatibility: request/reply share one ID (nodes 0..0x7FF)" OFF)
+# 默认开启旧同 ID 应答以兼容原工程 Y01；需要分离请求/应答 ID 时显式设为 OFF。
+option(SERVO_CAN_LEGACY_SAME_ID "CAN_CIA402 compatibility: request/reply share one ID (nodes 0..0x7FF)" ON)
 
 # 0 preserves Y01 timing; an explicit data rate is useful with CAN FD peers.
 set(SERVO_CANFD_DATA_BITRATE "0" CACHE STRING "CAN FD data bitrate: 0 follows nominal, 1000000, 2000000")
@@ -164,9 +168,9 @@ if(SERVO_BUS STREQUAL "ETHERCAT")
     sdk_inc("${SERVO_ROOT}/communication/callback/ethercat")
     sdk_src("${SERVO_ROOT}/communication/callback/ethercat/ecat_callback.c")
 
-    sdk_src("${HPM_ECAT_PORT}/hpm_ecat_hw.c")
+    sdk_src(Board/hpm_ecat_hw.c)
     sdk_src("${HPM_ECAT_PORT}/hpm_ecat_phy.c")
-    sdk_src("${HPM_ECAT_PORT}/hpm_ecat_e2p_emulation.c")
+    sdk_src(Board/hpm_ecat_e2p_emulation.c)
     sdk_src(Board/ecat_eeprom.c)
 
     sdk_compile_definitions(-DESC_EEPROM_EMULATION=1)

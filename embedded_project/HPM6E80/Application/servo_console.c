@@ -521,7 +521,7 @@ static void cmd_timing(int argc, char *argv[])
 {
     (void)argc;
     (void)argv;
-    printf("timing: current loop %.2f us, position loop %.2f us, budget 50 us\r\n",
+    printf("timing: current loop %.2f us (budget 50 us), position loop %.2f us (budget 100 us)\r\n",
            bsp_get_timer_duration_records_us(SYS_TIMER_RECORD_CURRENT_LOOP_TIME_INDEX),
            bsp_get_timer_duration_records_us(SYS_TIMER_RECORD_POSITION_LOOP_TIME_INDEX));
 }
@@ -661,7 +661,7 @@ void servo_console_isr_encoder(uint32_t cnt)
     }
 }
 
-/* escope <点数>：抓 1kHz 的编码器单圈计数，打印逐点差值。 */
+/* escope <点数>：抓 10kHz 的编码器单圈计数，打印逐点差值。 */
 static void cmd_escope(int argc, char *argv[])
 {
     uint32_t n = 100U;
@@ -694,8 +694,8 @@ static void cmd_escope(int argc, char *argv[])
     }
     s_enc_max = 0U;
 
-    printf("escope: %u pts @1kHz, %s\r\n", (unsigned)s_enc_len, s_enc_done ? "done" : "TIMEOUT");
-    printf("#  t_ms  cnt   d_cnt\r\n");
+    printf("escope: %u pts @10kHz, %s\r\n", (unsigned)s_enc_len, s_enc_done ? "done" : "TIMEOUT");
+    printf("#  tick  cnt   d_cnt\r\n");
     for (uint32_t i = 1U; i < s_enc_len; i++)
     {
         int32_t d = encoder_delta(s_enc_buf[i], s_enc_buf[i - 1U]);

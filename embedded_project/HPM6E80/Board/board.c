@@ -10,6 +10,7 @@
 #include "hpm_gptmr_drv.h"
 #include "hpm_adc16_drv.h"
 #include "hpm_adc_v2.h"
+#include "hpm_tsns_drv.h"
 
 #include "bsp_api.h"
 #include "current_ctl_loop_task.h"
@@ -26,13 +27,15 @@
 #include "servo_can.h"
 #endif
 
-/* 20kHz 控制节拍与上层位置速度环的比例：1kHz / 20kHz = 20 个电流环周期执行一次位置环。
- * 与 SIL_project/main.c 的 position_frq_div 保持一致，方便实板与离线对比。 */
-#define CTRL_TICK_PER_POS_TICK   ((uint32_t)(CURRENT_FREQUENCY_HZ / POSITION_FREQUENCY_HZ))
-
 /* 互补 PWM 死区，单位是 PWM 时钟周期。取自现有已验证固件（PWM_DEAD_AREA_TICK）。
  * 硬件侧 U9 STDRIVE101 的 DT/MODE 也限制了最小死区，软件不要再叠加补偿。 */
 #define PWM_DEAD_AREA_TICK       (100U)
+
+#define BOARD_POS_TMR            HPM_GPTMR1
+#define BOARD_POS_TMR_CH         (0U)
+#define BOARD_POS_TMR_CMP        (0U)
+#define BOARD_POS_TMR_IRQ        IRQn_GPTMR1
+#define BOARD_POS_TMR_CLOCK      clock_gptmr1
 
 BspData kBspData;
 
@@ -53,9 +56,6 @@ volatile bool board_heartbeat_on;
 
 /* 上一拍的桥臂状态，用来在放开的第一拍清电流环积分。 */
 static bool s_pwm_on_last;
-
-/* 编码器采样分频（20kHz -> 1kHz）。 */
-static uint32_t s_enc_div;
 
 
 static uint16_t adc_word_to_result(uint32_t word)
@@ -193,6 +193,9 @@ static void board_init_adc(void)
     ch_cfg.sample_cycle = 160U;
     hpm_adc_v2_init_channel(adc_v, &ch_cfg);
 
+    HPM_IOC->PAD[IOC_PAD_PF28].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;   /* I_U */
+    HPM_IOC->PAD[IOC_PAD_PF29].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;   /* I_V */
+    HPM_IOC->PAD[IOC_PAD_PF30].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;   /* I_W */
     HPM_IOC->PAD[IOC_PAD_PF31].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;
     HPM_IOC->PAD[IOC_PAD_PF08].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;   /* NTC1 */
 
@@ -217,6 +220,170 @@ static void board_init_adc(void)
     hpm_adc_v2_enable_pmt_queue(adc_v, BOARD_BLDC_ADC_TRG);
     hpm_adc_v2_init_pmt_dma(adc_u, core_local_mem_to_sys_address(BOARD_RUNNING_CORE, (uint32_t)adc_buff[0]));
     hpm_adc_v2_init_pmt_dma(adc_v, core_local_mem_to_sys_address(BOARD_RUNNING_CORE, (uint32_t)adc_buff[1]));
+
+    /* PF08 (MCP9700/NTC1) on ADC0.CH10: hardware periodic mode, non-blocking read in 1ms task. */
+    {
+        adc16_config_t temp_cfg;
+        adc16_channel_config_t temp_ch_cfg;
+        adc16_prd_config_t prd_cfg;
+
+        board_init_adc_clock(BOARD_BLDC_ADC_TEMP_BASE, true);
+        adc16_get_default_config(&temp_cfg);
+        temp_cfg.res = adc16_res_16_bits;
+        temp_cfg.conv_mode = adc16_conv_mode_period;
+        temp_cfg.adc_clk_div = adc16_clock_divider_4;
+        temp_cfg.sel_sync_ahb = false;
+        adc16_init(BOARD_BLDC_ADC_TEMP_BASE, &temp_cfg);
+
+        adc16_get_channel_default_config(&temp_ch_cfg);
+        temp_ch_cfg.ch = BOARD_BLDC_ADC_TEMP_CH;
+        temp_ch_cfg.sample_cycle = 160U;
+        adc16_init_channel(BOARD_BLDC_ADC_TEMP_BASE, &temp_ch_cfg);
+
+        prd_cfg.ch = BOARD_BLDC_ADC_TEMP_CH;
+        prd_cfg.prescale = 2U;
+        prd_cfg.period_count = 255U;
+        adc16_set_prd_config(BOARD_BLDC_ADC_TEMP_BASE, &prd_cfg);
+    }
+}
+
+static void board_init_pos_timer(void)
+{
+    gptmr_channel_config_t config;
+    uint32_t freq;
+    uint32_t period_ticks;
+
+    clock_add_to_group(BOARD_POS_TMR_CLOCK, 0);
+    freq = clock_get_frequency(BOARD_POS_TMR_CLOCK);
+    period_ticks = freq / (uint32_t)POSITION_FREQUENCY_HZ;
+
+    gptmr_channel_get_default_config(BOARD_POS_TMR, &config);
+    config.cmp[0] = (period_ticks > 0U) ? (period_ticks - 1U) : 1U;
+    config.debug_mode = 0;
+    config.reload = period_ticks;
+    gptmr_enable_irq(BOARD_POS_TMR, GPTMR_CH_CMP_IRQ_MASK(BOARD_POS_TMR_CH, BOARD_POS_TMR_CMP));
+    gptmr_channel_config(BOARD_POS_TMR, BOARD_POS_TMR_CH, &config, true);
+}
+
+void board_reset_pos_timer_phase(void)
+{
+    gptmr_stop_counter(BOARD_POS_TMR, BOARD_POS_TMR_CH);
+    gptmr_channel_reset_count(BOARD_POS_TMR, BOARD_POS_TMR_CH);
+    gptmr_clear_status(BOARD_POS_TMR, GPTMR_CH_CMP_IRQ_MASK(BOARD_POS_TMR_CH, BOARD_POS_TMR_CMP));
+    gptmr_start_counter(BOARD_POS_TMR, BOARD_POS_TMR_CH);
+}
+
+/* 10kHz 位置速度环硬件节拍：仅次于 20kHz 电流环，可被电流环抢占，抢占 CAN/ECAT/1ms。 */
+#if defined(CONFIG_SERVO_ETHERCAT) && CONFIG_SERVO_ETHERCAT
+static bool bsp_adaptive_pl_period_config(BspCyclicSync *cs)
+{
+    bool sync_complete = false;
+
+    if (cs->pl_period_total != cs->pl_period_cnt)
+    {
+        cs->pl_period_cs_cnt++;
+        if (cs->pl_period_cs_cnt >= CS_PL_PERIOD_CS_JUDGE_CNT)
+        {
+            cs->pl_period_cs_cnt = 0U;
+            cs->pl_period_total = cs->pl_period_cnt;
+            cs->shift_max_pl_period_index = (cs->pl_period_total > 0U) ? (uint8_t)(cs->pl_period_total - 1U) : 0U;
+            cs->frame_pl_period_index = 0U;
+            sync_complete = true;
+        }
+    }
+    else
+    {
+        cs->pl_period_cs_cnt = 0U;
+    }
+
+    if ((cs->frame_pl_period_index < cs->shift_max_pl_period_index) &&
+        (cs->frame_pl_period_index != 0U))
+    {
+        cs->shift_max_pl_period_index = cs->frame_pl_period_index;
+        cs->latch_pl_period_index = cs->shift_max_pl_period_index;
+    }
+
+    cs->pl_period_cnt = 0U;
+    return sync_complete;
+}
+
+void servo_ecat_on_sync0_hw(void)
+{
+    if (bsp_adaptive_pl_period_config(&kBspData.cs))
+    {
+        kBspData.cs.ctrl_source = CS_SOURCE_SYNC0;
+    }
+    if (!kBspData.cs.sync0_trigger)
+    {
+        kBspData.cs.sync0_trigger = true;
+        kBspData.cs.pl_period_total = 0U;
+        kBspData.cs.pl_period_cs_cnt = 0U;
+    }
+    board_reset_pos_timer_phase();
+}
+
+void servo_ecat_on_pdi_hw(void)
+{
+    kBspData.cs.frame_pl_period_index = kBspData.cs.pl_period_index;
+    if (!kBspData.cs.sync0_trigger)
+    {
+        if (bsp_adaptive_pl_period_config(&kBspData.cs))
+        {
+            kBspData.cs.ctrl_source = CS_SOURCE_IRQ_SM;
+        }
+    }
+}
+#endif
+
+SDK_DECLARE_EXT_ISR_M(BOARD_POS_TMR_IRQ, isr_pos_loop)
+void isr_pos_loop(void)
+{
+    if (!gptmr_check_status(BOARD_POS_TMR, GPTMR_CH_CMP_IRQ_MASK(BOARD_POS_TMR_CH, BOARD_POS_TMR_CMP)))
+    {
+        return;
+    }
+    gptmr_clear_status(BOARD_POS_TMR, GPTMR_CH_CMP_IRQ_MASK(BOARD_POS_TMR_CH, BOARD_POS_TMR_CMP));
+
+    set_timer_record_stop(SYS_TIMER_RECORD_POSITION_LOOP_CYCLE_INDEX);
+    set_timer_record_start(SYS_TIMER_RECORD_POSITION_LOOP_CYCLE_INDEX);
+    set_timer_record_start(SYS_TIMER_RECORD_POSITION_LOOP_TIME_INDEX);
+
+    /* 编码器采样放在 s_ctrl_running 判断之前：上电自检阶段也要刷新编码器计数。 */
+    drv_encoder_sample();
+    servo_console_isr_encoder((uint32_t)drv_encoder_get_cnt(ENCODER_ID_MOTOR));
+    bsp_pwm_ready_state_updata();
+
+    if (s_ctrl_running)
+    {
+#if defined(CONFIG_SERVO_ETHERCAT) && CONFIG_SERVO_ETHERCAT
+        kBspData.cs.pl_period_cnt++;
+        if (kBspData.cs.pl_period_total != 0U)
+        {
+            kBspData.cs.pl_period_index = (uint8_t)((kBspData.cs.pl_period_cnt - 1U) % kBspData.cs.pl_period_total);
+            if (kBspData.cs.pl_period_cnt > kBspData.cs.pl_period_total)
+            {
+                if (kBspData.cs.ctrl_source != CS_SOURCE_IRQ_SM)
+                {
+                    kBspData.cs.ctrl_source = CS_SOURCE_IDLE;
+                    kBspData.cs.pl_period_total = 0U;
+                    kBspData.cs.sync0_trigger = false;
+                }
+            }
+            else if ((kBspData.cs.ctrl_source != CS_SOURCE_IDLE) &&
+                     (kBspData.cs.pl_period_index == kBspData.cs.latch_pl_period_index))
+            {
+                servo_ecat_latch_target();
+            }
+        }
+        else
+        {
+            servo_ecat_latch_target();
+        }
+#endif
+        PosSpeedLoopCtrl();
+    }
+
+    set_timer_record_stop(SYS_TIMER_RECORD_POSITION_LOOP_TIME_INDEX);
 }
 
 static void board_init_1ms_timer(void)
@@ -242,9 +409,6 @@ void isr_gptmr(void)
         gptmr_clear_status(BOARD_BLDC_TMR_1MS, GPTMR_CH_CMP_IRQ_MASK(BOARD_BLDC_TMR_CH, BOARD_BLDC_TMR_CMP));
         UnrealTimeBase1ms();
     }
-#if defined(USE_CANOPEN)
-    servo_canopen_timer_isr();
-#endif
 }
 
 /*
@@ -301,13 +465,11 @@ static void board_check_over_current(void)
 }
 
 /*
- * One control frame per ADC3 tick. ADC2 completion is checked below;
- * no ADC2 IRQ/busy wait. All existing 20kHz/1kHz work remains here.
+ * One control frame per ADC3 tick (20kHz). ADC2 completion is checked below;
+ * no ADC2 IRQ/busy wait. Position/speed loop runs on dedicated GPTMR1 (10kHz).
  */
 static void board_control_tick(void)
 {
-    static uint32_t pos_div;
-
     adc_v2_handle_t adc = HPM_ADC_V2_HANDLE(BOARD_BLDC_ADC_U_BASE);
 
     if ((hpm_adc_v2_get_status_flags(adc) & HPM_ADC_V2_EVENT_TRIG_COMPLETE) == 0U)
@@ -322,29 +484,16 @@ static void board_control_tick(void)
 
     kBspData.ctrl_tick++;
 
-    /* 编码器按 1kHz 采样（不跟 20kHz 电流环走）：控制层用到的电角度和位置都是
-     * 位置环周期更新的，20kHz 读 SPI 只是白占 ISR 时间，还更容易把开关噪声采进位置。
-     * drv_encoder 内部有 3 点中值滤波，压掉偶发的跳变帧。
-     * 放在 s_ctrl_running 判断之前：上电自检也要读编码器。 */
-    if (++s_enc_div >= CTRL_TICK_PER_POS_TICK)
-    {
-        s_enc_div = 0U;
-        drv_encoder_sample();
-        servo_console_isr_encoder((uint32_t)drv_encoder_get_cnt(ENCODER_ID_MOTOR));
-    }
-
     if (!s_ctrl_running)
     {
         return;
     }
 
+    set_timer_record_stop(SYS_TIMER_RECORD_CURRENT_LOOP_CYCLE_INDEX);
+    set_timer_record_start(SYS_TIMER_RECORD_CURRENT_LOOP_CYCLE_INDEX);
     set_timer_record_start(SYS_TIMER_RECORD_CURRENT_LOOP_TIME_INDEX);
 
-    /* 桥臂刚放开的第一拍先清电流环积分：封锁期间（以及电压模式做 L1 时）
-     * 电流环一直在算，误差会把 id/iq 积分顶到限幅；带着这个积分进入电流模式，
-     * 使能瞬间就会输出几伏电压，实测会把相电流冲到 3A 以上。
-     * 速度观测器也要一起复位：PLL 每拍最大只能表示 1.0rad/T 的速度（1ms 环约 9550rpm），
-     * 高速段被饱和过以后状态会卡在极限环里，速度环再也拿不到正确反馈。 */
+    /* 桥臂刚放开的第一拍先清电流环积分与速度观测器状态。 */
     if (board_get_pwm_state() && !s_pwm_on_last)
     {
         current_ctl_loop_task_Init(&kAxisDw.current_ctl_loop_task_InstanceData.rtdw);
@@ -360,17 +509,6 @@ static void board_control_tick(void)
 
     servo_console_isr_sample();
     board_check_over_current();
-
-    if (++pos_div >= CTRL_TICK_PER_POS_TICK)
-    {
-        pos_div = 0U;
-        set_timer_record_start(SYS_TIMER_RECORD_POSITION_LOOP_TIME_INDEX);
-#if defined(CONFIG_SERVO_ETHERCAT) && CONFIG_SERVO_ETHERCAT
-        servo_ecat_latch_target();
-#endif
-        PosSpeedLoopCtrl();
-        set_timer_record_stop(SYS_TIMER_RECORD_POSITION_LOOP_TIME_INDEX);
-    }
 }
 
 /* 放开/封锁六路输出。
@@ -398,15 +536,17 @@ void board_set_pwm_enable(bool enable)
         {
             pwmv2_set_force_update_time(BOARD_BLDCPWM, pins[i], pwm_force_immediately);
             pwmv2_force_update_time_by_shadow(BOARD_BLDCPWM, pins[i], pwm_force_update_shadow_immediately);
+            /* STDRIVE101 DT/MODE=GND 为高有效输入，强制输出 0 关断上下桥臂。 */
+            pwmv2_force_output(BOARD_BLDCPWM, pins[i], pwm_force_output_0, false);
             pwmv2_enable_force_by_software(BOARD_BLDCPWM, pins[i]);
             pwmv2_enable_software_force(BOARD_BLDCPWM, pins[i]);
-            pwmv2_force_output(BOARD_BLDCPWM, pins[i], pwm_force_output_1, false);
         }
     }
     pwmv2_shadow_register_lock(BOARD_BLDCPWM);
 
     kBspData.pwm_en_state = enable;
-    kBspData.pwm_state_cnt = 0;
+    kBspData.pwm_state_cnt = 0U;
+    kBspData.pwm_ready_state = enable ? (DRIVER_PWM_READY_TIME == 0U) : false;
 }
 
 bool board_get_pwm_state(void)
@@ -447,29 +587,34 @@ void board_init_servo(void)
 
     board_init_pwm();
     board_init_adc();
+    board_init_pos_timer();
     board_init_1ms_timer();
 
-    /* PLIC uses larger numbers for higher priority. Keep UART/MAVLink below
-     * CAN (5) and control (6), so it cannot interrupt a control feedback update. */
-    intc_m_enable_irq_with_priority(BOARD_CONSOLE_UART_IRQ, 4);
+    clock_add_to_group(clock_tsns, 0);
+    tsns_enable(HPM_TSNS);
+
+    /* PLIC uses larger numbers for higher priority:
+     * ADC3 (7) > GPTMR1 10kHz Pos (6) > CAN (5) > ECAT (3..4) > GPTMR2 1ms / UART (2). */
+    intc_m_enable_irq_with_priority(BOARD_CONSOLE_UART_IRQ, 2);
 
     /* 上电默认封锁输出，由 CiA402 状态机后续放开 */
     board_set_pwm_enable(false);
-    kBspData.pwm_ready_state = false;
 
-    /* 采样中断先放开：上电自检（编码器就绪、零漂校准）要原始数据。 */
+    /* 采样与 10kHz 编码器中断先放开：上电自检（编码器就绪、零漂校准）要原始数据。 */
+    intc_m_enable_irq_with_priority(BOARD_POS_TMR_IRQ, 6);
+
     hpm_adc_v2_clear_status_flags(HPM_ADC_V2_HANDLE(BOARD_BLDC_ADC_V_BASE), HPM_ADC_V2_EVENT_TRIG_COMPLETE);
     hpm_adc_v2_enable_interrupts(HPM_ADC_V2_HANDLE(BOARD_BLDC_ADC_V_BASE), HPM_ADC_V2_EVENT_TRIG_COMPLETE);
-    intc_m_enable_irq_with_priority(IRQn_ADC3, 6);   /* Sole ADC control interrupt. */
+    intc_m_enable_irq_with_priority(IRQn_ADC3, 7);   /* Highest-priority 20kHz current loop. */
 
     hpm_adc_v2_clear_status_flags(HPM_ADC_V2_HANDLE(BOARD_BLDC_ADC_U_BASE), HPM_ADC_V2_EVENT_TRIG_COMPLETE);
     hpm_adc_v2_enable_interrupts(HPM_ADC_V2_HANDLE(BOARD_BLDC_ADC_U_BASE), HPM_ADC_V2_EVENT_TRIG_COMPLETE);
     /* ADC2 completion is polled in board_control_tick(); no ADC2 external IRQ. */
 }
 
-/* 启动 20kHz 控制节拍与 1ms 节拍。必须在 MotorCtrlInit()/AppInit() 之后调用。 */
+/* 启动 20kHz/10kHz 控制节拍与 1ms 节拍。必须在 MotorCtrlInit()/AppInit() 之后调用。 */
 void board_start_ctrl_tick(void)
 {
     s_ctrl_running = true;
-    intc_m_enable_irq_with_priority(BOARD_BLDC_TMR_IRQ, 6);
+    intc_m_enable_irq_with_priority(BOARD_BLDC_TMR_IRQ, 2);
 }

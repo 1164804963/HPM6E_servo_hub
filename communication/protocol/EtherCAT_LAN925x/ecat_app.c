@@ -530,7 +530,7 @@ void servo_ecat_latch_target(void)
         set_app_Target_update_state(false);
         return;
     }
-    if (s_target_latch_pending) {
+    if (s_target_latch_pending || (bDcSyncActive && bDcRunning && bSmSyncSequenceValid)) {
         s_target_latch_pending = false;
         set_app_Target_update_state(true);
     }

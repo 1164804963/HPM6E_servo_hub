@@ -169,13 +169,13 @@ void board_ungate_mchtmr_at_lp_mode(void)
 static void board_turnoff_rgb_led(void)
 {
     uint32_t pad_ctl = IOC_PAD_PAD_CTL_PE_SET(1) | IOC_PAD_PAD_CTL_PS_SET(BOARD_LED_OFF_LEVEL);
-    HPM_IOC->PAD[IOC_PAD_PE14].FUNC_CTL = IOC_PE14_FUNC_CTL_GPIO_E_14;
-    HPM_IOC->PAD[IOC_PAD_PE15].FUNC_CTL = IOC_PE15_FUNC_CTL_GPIO_E_15;
-    HPM_IOC->PAD[IOC_PAD_PE04].FUNC_CTL = IOC_PE04_FUNC_CTL_GPIO_E_04;
+    HPM_IOC->PAD[IOC_PAD_PA09].FUNC_CTL = IOC_PA09_FUNC_CTL_GPIO_A_09;
+    HPM_IOC->PAD[IOC_PAD_PB24].FUNC_CTL = IOC_PB24_FUNC_CTL_GPIO_B_24;
+    HPM_IOC->PAD[IOC_PAD_PB25].FUNC_CTL = IOC_PB25_FUNC_CTL_GPIO_B_25;
 
-    HPM_IOC->PAD[IOC_PAD_PE14].PAD_CTL = pad_ctl;
-    HPM_IOC->PAD[IOC_PAD_PE15].PAD_CTL = pad_ctl;
-    HPM_IOC->PAD[IOC_PAD_PE04].PAD_CTL = pad_ctl;
+    HPM_IOC->PAD[IOC_PAD_PA09].PAD_CTL = pad_ctl;
+    HPM_IOC->PAD[IOC_PAD_PB24].PAD_CTL = pad_ctl;
+    HPM_IOC->PAD[IOC_PAD_PB25].PAD_CTL = pad_ctl;
 }
 
 #define ENCODER_MODE 3
@@ -246,7 +246,6 @@ void board_init(void)
 #if BOARD_SHOW_BANNER
     board_print_banner();
 #endif
-    encoder_init();
 }
 
 void board_init_core1(void)
@@ -1085,7 +1084,9 @@ void board_init_switch_led(void)
     gpio_set_pin_input(BOARD_ECAT_IN1_GPIO, BOARD_ECAT_IN1_GPIO_PORT_INDEX, BOARD_ECAT_IN1_GPIO_PIN_INDEX);
     gpio_set_pin_input(BOARD_ECAT_IN2_GPIO, BOARD_ECAT_IN2_GPIO_PORT_INDEX, BOARD_ECAT_IN2_GPIO_PIN_INDEX);
 
+#ifdef BOARD_ECAT_OUT1_GPIO
     gpio_set_pin_output_with_initial(BOARD_ECAT_OUT1_GPIO, BOARD_ECAT_OUT1_GPIO_PORT_INDEX, BOARD_ECAT_OUT1_GPIO_PIN_INDEX, 0);
+#endif
     gpio_set_pin_output_with_initial(BOARD_ECAT_OUT2_GPIO, BOARD_ECAT_OUT2_GPIO_PORT_INDEX, BOARD_ECAT_OUT2_GPIO_PIN_INDEX, 0);
 }
 

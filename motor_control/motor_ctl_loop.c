@@ -236,7 +236,13 @@ void PosSpeedLoopCtrl(void)
              * 见 doc/PORTING_PATCHES.md 补丁 1。 */
             if (!bsp_get_pwm_state())
             {
-                bsp_set_pwm_state(PWM_ENABLE);
+                BspErrorCode_t *p_err = NULL;
+
+                sys_get_bsp_error_state(&p_err);
+                if (p_err == NULL || (!p_err->bit_band.error_bus_current_oc && !p_err->bit_band.error_nfault))
+                {
+                    bsp_set_pwm_state(PWM_ENABLE);
+                }
             }
 #else
             if (kAxis.motor_ctl_sm_output.state_last == MOTOR_CTL_SM_STATE_DISABLE)

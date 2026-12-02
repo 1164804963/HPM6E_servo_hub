@@ -616,9 +616,15 @@ static void TqFcIdStep(Axis *const axis, AxisDw *const axis_dw)
     * APP 一直 RUNNING，上位机表现为"一直辨识中、停不下来、没有结果"。
     * 这里加两条兜底：转速超限持续 200ms，或总时长超过 60s，就置错误并关波。 */
    {
-      static uint16_t s_over_speed_ms = 0;
-      static uint16_t s_total_ms = 0;
+      static uint32_t s_over_speed_ticks = 0;
+      static uint32_t s_total_ticks = 0;
+      uint32_t pos_ticks_per_ms = (uint32_t)(POSITION_FREQUENCY_HZ / 1000.0f);
       uint8_t abort_id = 0;
+
+      if (pos_ticks_per_ms == 0U)
+      {
+         pos_ticks_per_ms = 1U;
+      }
 
       if (axis->tq_fc_id_output.state_now == IDENTIFICATION_MODE_STATE_ERROR)
       {
@@ -631,33 +637,33 @@ static void TqFcIdStep(Axis *const axis, AxisDw *const axis_dw)
 
       if (axis->motor_ctl_sm_output.state != MOTOR_CTL_SM_STATE_ENABLE)
       {
-         s_over_speed_ms = 0;
-         s_total_ms = 0;
+         s_over_speed_ticks = 0;
+         s_total_ticks = 0;
       }
       else if (axis->tq_fc_id_output.state_now != IDENTIFICATION_MODE_STATE_FINISH)
       {
-         s_total_ms++;
+         s_total_ticks++;
 
          /* 启动宽限：使能瞬间速度观测器会有 ±20rad/s 甚至更大的尖峰（实测），
           * 所以不看速度、改看位置跟随误差——它才是"跟不上目标/跑飞"的直接指标。 */
-         if (s_total_ms > TQ_FC_ID_GRACE_MS)
+         if (s_total_ticks > (TQ_FC_ID_GRACE_MS * pos_ticks_per_ms))
          {
             int32_T perr = axis->pos_speed_ctl_output.pos_ctl_error_p;
 
             if ((perr > TQ_FC_ID_ABORT_ERR_P) || (perr < -TQ_FC_ID_ABORT_ERR_P))
             {
-               if (++s_over_speed_ms > 200U)
+               if (++s_over_speed_ticks > (200U * pos_ticks_per_ms))
                {
                   abort_id = 1;
                }
             }
             else
             {
-               s_over_speed_ms = 0;
+               s_over_speed_ticks = 0;
             }
          }
 
-         if (s_total_ms > TQ_FC_ID_TIMEOUT_MS)
+         if (s_total_ticks > (TQ_FC_ID_TIMEOUT_MS * pos_ticks_per_ms))
          {
             abort_id = 1;
          }
@@ -665,8 +671,8 @@ static void TqFcIdStep(Axis *const axis, AxisDw *const axis_dw)
 
       if (abort_id != 0U)
       {
-         s_over_speed_ms = 0;
-         s_total_ms = 0;
+         s_over_speed_ticks = 0;
+         s_total_ticks = 0;
          axis->tq_fc_id_input.start = 0;
          axis->tq_fc_id_output.state_now = IDENTIFICATION_MODE_STATE_ERROR;
          axis->current_ctl_input.idq_tar_A[0] = 0.0f;

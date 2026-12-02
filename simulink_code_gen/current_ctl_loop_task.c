@@ -35,7 +35,7 @@ void current_ctl_loop_task_deadband_comp_ua(real32_T rtu_u_tar, real32_T
     /* MATLAB Function: '<S7>/deadband_comp' */
     /* MATLAB Function 'current_ctl_loop_task/current_ctl_loop/deadband_comp_ua/deadband_comp': '<S25>:1' */
     /* '<S25>:1:2' if i_noise < 0.00001 */
-    if (*rtu_i_noise < 1.0E-5)
+    if (*rtu_i_noise < 1.0E-5F)
     {
         /* '<S25>:1:3' u_tar_comp = single(0); */
         *rty_u_tar_comp = 0.0F;

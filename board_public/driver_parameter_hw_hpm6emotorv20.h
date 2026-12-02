@@ -9,9 +9,9 @@ extern "C"
 #endif
 
 // 硬件固有参数
-// 电流环 20kHz，与现有已验证固件一致；位置速度环 1kHz，对应现有固件 1ms 位置环。
+// 电流环 20kHz，位置速度环 10kHz（独立 GPTMR1 硬件节拍，与 Y01 TIM5 对齐）。
 #define CURRENT_FREQUENCY_HZ            (20000.0f)  // 电流环工作频率
-#define POSITION_FREQUENCY_HZ           (1000.0f)   // 位置速度环工作频率
+#define POSITION_FREQUENCY_HZ           (10000.0f)  // 位置速度环工作频率
 #define NRT_TASK_FREQUENCY_HZ           (1000.0f)   // 非实时任务工作频率
 #define NRT_TASK_PERIOD_S               (1.0f / NRT_TASK_FREQUENCY_HZ)  // 非实时任务周期
 

@@ -28,7 +28,7 @@
 /* ============================ 硬件与协议参数 ============================ */
 
 #define MT6816_SPI_BASE             HPM_SPI7            /* PD20~PD23 那组引脚对应的 SPI */
-#define MT6816_SCLK_FREQ            (4000000UL)         /* 4MHz: 24 wire bits take 6us, plus 3us CS delay; a retry repeats the read. Measure the full ISR against its 50us budget. */
+#define MT6816_SCLK_FREQ            (8000000UL)         /* 8MHz (MT6816 max 16MHz): 24 wire bits take 3us. */
 #define MT6816_CS_DELAY_US          (1U)                /* Setup/hold margin for each angle burst. */
 
 #define MT6816_PROBE_SAMPLES        (4U)                /* 自检采样次数（见 encoder_mt6816_init） */
@@ -212,7 +212,6 @@ static bool mt6816_read_angle_burst(uint8_t *msb, uint8_t *lsb)
     hpm_stat_t stat = spi_transfer(MT6816_SPI_BASE, &s_ctrl, NULL, NULL, tx, 3, rx, 3);
     board_delay_us(MT6816_CS_DELAY_US);
     mt6816_cs_high();
-    board_delay_us(MT6816_CS_DELAY_US);
     if (stat != status_success) return false;
     *msb = rx[1];
     *lsb = rx[2];

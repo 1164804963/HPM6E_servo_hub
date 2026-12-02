@@ -545,3 +545,27 @@ void bsp_can_get_diag(bsp_can_diag_t *diag)
         enable_global_irq(CSR_MSTATUS_MIE_MASK);
     }
 }
+
+void bsp_can_poll_recovery(void)
+{
+    static uint32_t s_last_recover_cycle;
+    uint32_t now_cycle;
+    uint32_t psr;
+
+    if (!s_inited)
+    {
+        return;
+    }
+
+    psr = BOARD_APP_CAN_BASE->PSR;
+    if (((psr & MCAN_PSR_BO_MASK) != 0U) || ((BOARD_APP_CAN_BASE->CCCR & MCAN_CCCR_INIT_MASK) != 0U))
+    {
+        __asm__ volatile ("csrr %0, mcycle" : "=r" (now_cycle));
+        /* Rate-limit Bus-Off recovery attempts (~100 ms @ 600 MHz) to avoid spinning on shorted bus. */
+        if ((uint32_t)(now_cycle - s_last_recover_cycle) >= 60000000U)
+        {
+            s_last_recover_cycle = now_cycle;
+            mcan_enter_normal_mode(BOARD_APP_CAN_BASE);
+        }
+    }
+}

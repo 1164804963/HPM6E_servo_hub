@@ -17,13 +17,16 @@ extern "C" {
 /* 初始化 SPI7 + 引脚。失败时返回 false，调用方必须显式打印，否则现象只是"电机不转"。 */
 bool drv_encoder_init(void);
 
-/* 每个 20kHz 控制周期调一次：SPI 读角 + 刷新缓存 + 多圈累计。 */
+/* 每个 10kHz 位置环周期调一次：SPI 读角 + 刷新缓存 + 多圈/过零点更新。 */
 void drv_encoder_sample(void);
 
+void drv_encoder_set_config(ENCODER_ID id, uint8_t options,
+                            uint32_t single_res, uint32_t single_res_real, uint32_t multi_res);
 uint32_t drv_encoder_get_cnt(ENCODER_ID id);
 int64_t drv_encoder_get_turns(ENCODER_ID id);
 bool drv_encoder_get_state(ENCODER_ID id);
 uint8_t drv_encoder_get_type(ENCODER_ID id);
+bool drv_encoder_get_zero_crossing_state(ENCODER_ID id);
 
 /* 上电以来 SPI 读角失败（CRC/状态位）的帧数，用来判断编码器线是否被干扰。 */
 uint32_t drv_encoder_get_fail_count(void);

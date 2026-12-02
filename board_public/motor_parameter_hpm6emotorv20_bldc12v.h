@@ -94,7 +94,7 @@ extern "C"
 #define CURRENT_CTL_CONFIG_KP_LQ                    (2.205e-01f)        // q轴电流环比例增益
 #define CURRENT_CTL_CONFIG_KI_LQ                    (3.562e+03f)        // q轴电流环积分增益（1/s）
 #define CURRENT_CTL_CONFIG_PWM_DUTY_CYCLE_MAX       (0.9f)              // 最大占空比
-#define CURRENT_CTL_CONFIG_ELEC_ANGLE_COMPENSATION  (0.0f)              // 电角度补偿系数（度），先 0，L2 再标
+#define CURRENT_CTL_CONFIG_ELEC_ANGLE_COMPENSATION  (2.0f)              // 电角度补偿系数（单位: 电流环周期 dt_s，2.0 = 100us）
 #define CURRENT_CTL_CONFIG_PHASE_DIR                (1)                 // 电机相序 1:abc -1:cba
 
 // 位置速度环：按实测惯量重算（J = 3e-6 kg*m^2，kt = 8.775 mN*m/A）
@@ -111,7 +111,7 @@ extern "C"
 //   要提速的话应先降低编码器噪声（硬件屏蔽/滤波），再往上调增益。
 #define POS_SPEED_CTL_CONFIG_KP_P                   (2.00e+01f)         // 位置环比例增益 1/s
 #define POS_SPEED_CTL_CONFIG_KI_S                   (5.00e-01f)         // 速度环积分增益
-#define POS_SPEED_CTL_CONFIG_KP_S                   (5.00e-02f)         // 速度环比例增益 A/(rad/s)
+#define POS_SPEED_CTL_CONFIG_KP_S                   (1.00e-02f)         // 速度环比例增益 A/(rad/s)（实测稳定值）
 #define POS_SPEED_CTL_CONFIG_J_KT                   (0.0f)              // 惯性前馈，待惯量单位确认后填
 #define POS_SPEED_CTL_CONFIG_AFF                    (0.0f)              // 加速度前馈增益
 #define POS_SPEED_CTL_CONFIG_VFF                    (1.0f)              // 速度前馈增益

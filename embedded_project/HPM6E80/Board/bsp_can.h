@@ -80,6 +80,9 @@ void bsp_can_on_rx_fifo1(const bsp_can_frame_t *frame);
  * TEC/REC seen on error interrupts. Never changes controller state. */
 void bsp_can_get_diag(bsp_can_diag_t *diag);
 
+/* Poll and trigger ISO 11898-1 Bus-Off recovery when MCAN4 halts in INIT=1. */
+void bsp_can_poll_recovery(void);
+
 uint32_t bsp_can_overflow_count(void);
 uint32_t bsp_can_busoff_count(void);
 
