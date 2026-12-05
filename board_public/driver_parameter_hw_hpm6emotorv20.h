@@ -146,7 +146,7 @@ extern "C"
 /* [移植补丁 15] 直接下发运行模式。上游 set_app_Modes_of_operation 里
  * "val == get_app_Modes_of_operation_display()" 恒真（display 就是回读自己），
  * 导致 0/1/2/3 这些非负运行模式全被吞，只有负值辨识模式能切。
- * 打开后改为与"控制层当前实际模式"比较。见补丁 15。 */
+ * 打开后改为与"控制层当前实际模式"比较，且 MotorCtlSmConfig.mode 仅在内部控制调试模式下写入。见补丁 15。 */
 #ifndef PORT_PATCH_OPMODE_DIRECT_APPLY
 #define PORT_PATCH_OPMODE_DIRECT_APPLY     (1)  // 1=修掉恒真重复检查
 #endif

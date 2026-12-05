@@ -210,7 +210,7 @@
      `if(val==display) return` 在写非负模式时恒成立——0/1/2/3 全被吞，只有负值辨识能切；
   2. `MotorCtlSmConfig` 帧每周期把上位机缓存的旧 mode(0) 回写覆盖 `motor_ctl_sm_config.mode`；
   3. 上位机轮询把 opmode=0 发下来，覆盖刚切的运行模式。
-- **修法**：① 重复判据改为"与控制层实际 mode 比较"；② `MotorCtlSmConfig` 帧不再写 mode；
+- **修法**：① 重复判据改为"与控制层实际 mode 比较"；② 外部/402 模式（`INTERNAL_CONTROL_APP`）下 `MotorCtlSmConfig` 帧不再写 mode，内部控制调试模式（`INTERNAL_CONTROL_CTRL`）下放行写入（使参考信号模式等内部模式可正常切换，已实测 d 轴 1 Hz 方波通过）；
   ③ `set_app_Modes_of_operation` 收到 IDLE(0) 且控制层非 IDLE 时视为回写噪声忽略。
 - **关键提醒**：`MOTOR_CTL_SM_MODE_SPEED = 2`（不是 1，1 是力矩模式）——之前"失控飞车"
   很大程度是拿 opmode=1 当速度模式测、实际进了力矩模式透传残留电流所致。
@@ -321,7 +321,7 @@ TorqueStep 直接透传上位机帧写进来的 `idq_tar_A`，不理会 `speed_t
 
 **整条链路（使能-模式-电流环-速度环）已打通**。剩下是速度环极性/增益整定 + 低速定位力，
 属调参范畴。相关补丁：13（APP 使能补丁，13b 恢复 cw）、15（set_app_Modes_of_operation 恒真检查、
-MotorCtlSmConfig 回写、opmode=0 回写保护）、14（零漂标定存 Flash，已端到端验证）。
+MotorCtlSmConfig 外部模式回写屏蔽（内部调试模式放行）、opmode=0 回写保护）、14（零漂标定存 Flash，已端到端验证）。
 
 
 ---
